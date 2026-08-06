@@ -1,160 +1,137 @@
-# Resilient Multi-AZ VPC Architecture on AWS
+# Secure Multi-AZ VPC on AWS
 
-> **AWS Certified Cloud Practitioner (CLF-C02) Capstone Project** — A production-style VPC architecture demonstrating high availability, network isolation, and secure outbound connectivity using Multi-AZ deployment, public/private subnet segmentation, and NAT Gateway redundancy.
+> A production-style Amazon Web Services (AWS) network built from scratch with **network isolation**, **defense-in-depth**, and **full traffic auditing** — with isolation that is *proven through real system logs*, not just configured.
 
-![AWS](https://img.shields.io/badge/AWS-VPC-orange)
-![Cloud](https://img.shields.io/badge/Cloud-CCP-blue)
-![Region](https://img.shields.io/badge/Region-us--east--1-green)
-![Status](https://img.shields.io/badge/Status-Completed-success)
+![Secure Multi-AZ VPC architecture](images/architecture.png)
 
 ---
 
-## 📋 Project Overview
+## Overview
 
-This project moves beyond the basic AWS Console "Create VPC" wizard to design and build a **production-style network architecture** suitable for hosting real-world workloads. The design addresses three core infrastructure concerns:
+This project builds a secure Virtual Private Cloud (VPC) — an isolated private network inside AWS — that separates a public-facing web tier from a protected private database tier across two Availability Zones (physically separate data centres in one region).
 
-1. **High Availability** — Resources distributed across multiple Availability Zones to survive AZ-level failure
-2. **Network Isolation** — Strict separation between internet-facing and backend resources via subnet design
-3. **Secure Outbound Access** — Private resources can reach the internet for updates, but cannot be reached from it
+The goal was to go beyond the usual "public vs private subnet" tutorial and demonstrate a **security engineer's reasoning**: every design choice is a deliberate decision about what each tier should and should not be allowed to do — and each is backed by evidence.
 
-The architecture follows AWS Well-Architected Framework principles for the **Reliability** and **Security** pillars.
-
----
-
-## 🎯 Cloud Concepts Demonstrated
-
-| Domain | Concepts Applied |
-|--------|------------------|
-| Network Design | VPC, CIDR planning, subnet segmentation |
-| High Availability | Multi-AZ deployment across us-east-1a and us-east-1b |
-| Internet Access | Internet Gateway (IGW), public route tables |
-| Private Connectivity | NAT Gateway (per-AZ redundancy), private route tables |
-| Routing | Route table associations, default routes (0.0.0.0/0) |
-| Security | Public/private subnet isolation, principle of least exposure |
-| Naming Convention | Production-grade resource naming for traceability |
+**What this demonstrates**
+- Network segmentation and least-privilege access between tiers
+- Defense-in-depth (two independent security layers, not one)
+- Verifiable isolation (proof, not assumption)
+- Traffic observability for auditing and forensics
+- Cost-aware design trade-offs
 
 ---
 
-## 🏗️ Architecture Diagram
+## Architecture
 
-![VPC Architecture](aws-vpc-architecture.png)
+The full topology — public and private subnets across two Availability Zones, with an Internet Gateway for the web tier and a NAT Gateway for outbound-only access from the database tier.
 
----
+![Resource map](images/resource-map.png)
 
-## 📊 CIDR Planning
+**The public web tier is live and reachable over the internet — exactly as intended:**
 
-**VPC CIDR:** `10.0.0.0/16` — Provides 65,536 addresses, allowing room for growth
+![Web tier access](images/web-tier-access.png)
 
-| Subnet Purpose | Availability Zone | CIDR Block | Available IPs | Type |
-|----------------|-------------------|------------|---------------|------|
-| Public Subnet 1 | us-east-1a | 10.0.0.0/20 | 4,096 | Public |
-| Private Subnet 1 | us-east-1a | 10.0.128.0/20 | 4,096 | Private |
-| Public Subnet 2 | us-east-1b | 10.0.16.0/20 | 4,096 | Public |
-| Private Subnet 2 | us-east-1b | 10.0.144.0/20 | 4,096 | Private |
-
-**Design rationale:** `/20` subnets provide ample IP space for scaling EC2 fleets, RDS instances, and ENI-attached resources without requiring future re-architecture.
-
----
-
-## 🌐 Routing Logic
-
-### Public Route Tables (1)
-
-Associated with both Public Subnet 1 and Public Subnet 2.
-
-| Destination | Target |
-|-------------|--------|
-| 10.0.0.0/16 | local |
-| 0.0.0.0/0 | Internet Gateway (IGW) |
-
-### Private Route Tables (2 — one per AZ)
-
-Each private subnet has its own route table pointing to its AZ-local NAT Gateway. This prevents cross-AZ data transfer charges and isolates failure domains.
-
-| Destination | Target |
-|-------------|--------|
-| 10.0.0.0/16 | local |
-| 0.0.0.0/0 | NAT Gateway (same AZ) |
+| Component | Value / Role |
+|---|---|
+| VPC CIDR | `10.0.0.0/16` (the private address range for the whole network) |
+| Availability Zones | `us-east-1a`, `us-east-1b` (multi-AZ for resilience) |
+| Public subnets | `10.0.1.0/24`, `10.0.2.0/24` — web tier, internet-facing |
+| Private subnets | `10.0.3.0/24`, `10.0.4.0/24` — database tier, isolated |
+| Internet Gateway (IGW) | Two-way internet access for the public subnets |
+| NAT Gateway | Outbound-only internet for the private subnets |
+| Route tables | Public -> IGW, Private -> NAT Gateway |
+| Security Groups | `web-sg` (stateful, instance-level firewall), `db-sg` (SG-referencing) |
+| Network ACL (NACL) | `private-nacl` (stateless, subnet-level firewall) |
+| VPC Flow Logs | All traffic (ACCEPT + REJECT) delivered to Amazon S3 |
 
 ---
 
-## ⚙️ Build Steps
+## Security design — threat -> protection -> trade-off
 
-### 1. Create the VPC
+Security here is layered. Each control is documented by the threat it addresses, how it protects against it, and the trade-off accepted.
 
-- **Name:** Production-Project-Aizat-vpc
-- **CIDR:** 10.0.0.0/16
-- **Tenancy:** Default
+### 1. Public vs private tiers — reducing the attack surface
+- **Threat:** a database directly reachable from the internet is a primary attack target.
+- **Protection:** the database instances live in **private subnets with no public IP address**. Nothing on the internet has an address to reach them. A subnet is only "public" because its **route table points to the Internet Gateway** — the private route table points to the NAT Gateway instead, giving outbound-only access.
+- **Trade-off:** the private tier cannot be reached directly for administration; access must go through the internal network (in production, via a bastion host or AWS Systems Manager Session Manager).
 
-### 2. Create Subnets
+### 2. Security Group referencing — least privilege that survives scaling
+- **Threat:** allowing database access by IP range is brittle — IP addresses change whenever Auto Scaling launches new instances, and broad ranges over-expose the database.
+- **Protection:** `db-sg` allows MySQL/Aurora (port 3306) **only from `web-sg`** — it trusts a *security group*, not an IP. Only instances that carry the web tier's security group can reach the database.
+- **Trade-off:** none meaningful; this is strictly better than IP-based rules.
 
-Created 4 subnets across us-east-1a and us-east-1b following the CIDR plan above.
+![Security Group referencing](images/security-group-chaining.png)
 
-### 3. Attach Internet Gateway
+### 3. Network ACL — a stateless second layer (defense-in-depth)
+- **Threat:** a single misconfigured security group would otherwise be a single point of failure.
+- **Protection:** `private-nacl` adds a **subnet-level** control beneath the security group. Because a NACL is **stateless** (it does not track connections), both inbound *and* outbound rules — including the ephemeral return ports `1024-65535` — are defined explicitly.
+- **Trade-off:** stateless rules are easy to get wrong; forgetting the return ports silently breaks connectivity. Note for the technically curious: **this NACL is correct on the private/database subnet, but would block web traffic if applied to a public subnet — NACLs are subnet-specific.**
 
-- **Name:** Production-Project-Aizat-igw
-- Attached to the VPC
+![Network ACL rules](images/network-acl.png)
 
-### 4. Deploy NAT Gateways
+### 4. VPC Flow Logs — visibility and audit trail
+- **Threat:** without logs, blocked or suspicious traffic leaves no evidence.
+- **Protection:** VPC Flow Logs capture **all** traffic — accepted and rejected — and deliver it to Amazon S3 for auditing and forensics.
+- **Trade-off / key distinction:** Flow Logs **observe**, they do not **enforce**. Security Groups and the NACL block the threat; Flow Logs prove it happened.
 
-Two NAT Gateways — one per AZ for redundancy.
+![VPC Flow Logs to S3](images/flow-logs.png)
 
-- **Production-Project-Aizat-nat-public1** (us-east-1a, with Elastic IP)
-- **Production-Project-Aizat-nat-public2** (us-east-1b, with Elastic IP)
+### 5. IAM Least-Privilege — no hardcoded credentials
+- **Threat:** storing permanent AWS access keys on an EC2 instance is a serious risk — if the instance is compromised, those static keys can be stolen and reused elsewhere.
+- **Protection:** the EC2 instances are assigned an **IAM Role** through an Instance Profile. This gives them temporary, automatically rotated credentials to call other AWS services (such as AWS Systems Manager) — with no static access keys ever stored on the instance.
+- **Trade-off:** requires upfront IAM role setup and an understanding of role-based access, but it drastically reduces the blast radius of a credential leak.
 
-### 5. Configure Route Tables
-
-- **Production-Project-Aizat-rtb-public** — routes 0.0.0.0/0 to IGW
-- **Production-Project-Aizat-rtb-private1** — routes 0.0.0.0/0 to NAT Gateway in us-east-1a
-- **Production-Project-Aizat-rtb-private2** — routes 0.0.0.0/0 to NAT Gateway in us-east-1b
-
-### 6. Associate Subnets with Route Tables
-
-Public subnets associate with the public route table. Each private subnet associates with the AZ-matching private route table.
-
----
-
-## ✅ Verification
-
-VPC Resource Map confirms all components deployed correctly:
-
-- **VPC:** 1 (10.0.0.0/16)
-- **Subnets:** 4 (across 2 AZs)
-- **Route Tables:** 3 (1 public, 2 private)
-- **Network Connections:** 1 IGW + 2 NAT Gateways
-- **IGW Status:** "Internet routes to 2 public subnets, 2 private subnets route to the Internet"
+![IAM role attached to the instance](images/isolation-no-public-ip.png)
+*The instance summary shows the attached IAM role (`ec2-ssm-role`) — and, as a bonus, confirms the instance has no public IPv4 address.*
 
 ---
 
-## 💡 Lessons Learned
+## Proof of isolation
 
-- **Internet Gateway vs NAT Gateway is a fundamental distinction.** The IGW provides bidirectional internet access for public resources. The NAT Gateway provides one-way outbound access for private resources — they cannot be reached from the internet.
-- **CIDR planning matters early.** Cramped subnets force painful re-architecture later. /20 blocks provide breathing room without wasting address space.
-- **Per-AZ NAT Gateways prevent cascading failures.** Routing private traffic to a NAT Gateway in another AZ creates cross-AZ data transfer charges *and* a single point of failure.
-- **Public ≠ Internet-Facing automatically.** A subnet is "public" only when its route table has a 0.0.0.0/0 route to the IGW — naming alone doesn't determine behavior.
-- **Resource naming becomes critical at scale.** Production-style prefixes (e.g., `Production-Project-Aizat-rtb-private1`) make troubleshooting and cost allocation tractable.
+Isolation is only meaningful if it is verified. The private database instance was launched with **no public IP**, then tested for outbound connectivity through the NAT Gateway.
 
----
+**No public IP — nothing on the internet has an address to reach it.** The instance summary shown in the IAM section above confirms an empty Public IPv4 field.
 
-## 🔮 Future Improvements
+**Yet it still reaches the internet outbound through the NAT Gateway (`HTTP 200`):**
 
-- Add VPC Flow Logs to CloudWatch for network traffic auditing
-- Deploy a bastion host in the public subnet for secure private resource access
-- Implement Network ACLs (NACLs) as a defense-in-depth layer beyond Security Groups
-- Add VPC Endpoints for S3 and DynamoDB to reduce NAT Gateway data transfer costs
-- Convert the build to Infrastructure as Code using Terraform
+![Outbound via NAT - HTTP 200 in the system log](images/outbound-nat-proof.png)
 
----
+```
+===== PRIVATE TIER TEST =====
+This instance is in a PRIVATE subnet with NO public IP.
+Outbound-via-NAT -> HTTP 200
+===== END TEST =====
+```
 
-## 👤 Author
-
-**Khairul Aizat**
-Aspiring Cloud & Linux Operations Engineer | KL, Malaysia
-
-- LinkedIn: [linkedin.com/in/aizat-linux](https://www.linkedin.com/in/aizat-linux)
-- AWS Certified Cloud Practitioner (CLF-C02)
-- LPI Linux Essentials — High Distinction (750/800)
+**Reachable outward, unreachable inward.** Isolation is not a single toggle — it is the combination of *no public IP* + *NAT-only routing* + *a security group that trusts only the web tier*.
 
 ---
 
-> *"The best architecture isn't the one that works on day one — it's the one that survives the day a component fails."*
+## Key lessons (the troubleshooting)
+
+1. **"Public" isn't a setting — it's a route.** Naming a subnet "public" does nothing; it becomes public only when its route table points to the Internet Gateway.
+
+   ![Private route table](images/private-route-table.png)
+   *Proof: the private subnet routes internet-bound traffic (`0.0.0.0/0`) through the NAT Gateway — never the Internet Gateway — keeping the tier isolated.*
+2. **A NACL is stateless — you must allow the return traffic yourself.** Unlike a security group (stateful, auto-allows replies), the private tier could not reach the internet until the ephemeral return ports were explicitly opened.
+3. **The NAT Gateway must live in a public subnet.** It needs its own path to the Internet Gateway; placing it in a private subnet leaves the database with no outbound access at all.
+4. **Trust a security group, not an IP.** IP addresses change when instances scale; security-group membership does not.
+
+---
+
+## Cost discipline
+
+- The billable components are the **NAT Gateway**, the **EC2 instances**, and the **Elastic IP**. Core VPC components (VPC, subnets, route tables, IGW, security groups, NACL, Flow Logs) are free.
+- A single **Zonal** NAT Gateway was used to control lab cost — documented as a **cost-vs-resilience trade-off**: a production deployment would run **one NAT Gateway per Availability Zone**, so a single-AZ failure never cuts off the other zone's outbound traffic.
+- The full environment was built, tested, evidenced, and then **torn down the same session** — total cost kept minimal.
+
+---
+
+## Skills demonstrated
+
+`Amazon VPC` · `Subnetting & CIDR planning` · `Route tables & Internet/NAT Gateways` · `Security Groups & Network ACLs` · `Defense-in-depth` · `Least-privilege access` · `VPC Flow Logs` · `Multi-AZ design` · `Cost optimisation` · `AWS Solutions Architect fundamentals`
+
+---
+
+*Built as part of my AWS Solutions Architect - Associate (SAA-C03) journey, with a focus on cloud security.*
+*Khairul Aizat · [in/aizat-linux](https://linkedin.com/in/aizat-linux)*
