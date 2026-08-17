@@ -27,7 +27,7 @@ The full topology — public and private subnets across two Availability Zones, 
 
 ![Resource map](images/resource-map.png)
 
-**The public web tier is live and reachable over the internet — exactly as intended:**
+**The public web tier was deployed with internet reachability, exactly as intended:**
 
 ![Web tier access](images/web-tier-access.png)
 
@@ -60,7 +60,7 @@ Security here is layered. Each control is documented by the threat it addresses,
 ### 2. Security Group referencing — least privilege that survives scaling
 - **Threat:** allowing database access by IP range is brittle — IP addresses change whenever Auto Scaling launches new instances, and broad ranges over-expose the database.
 - **Protection:** `db-sg` allows MySQL/Aurora (port 3306) **only from `web-sg`** — it trusts a *security group*, not an IP. Only instances that carry the web tier's security group can reach the database.
-- **Trade-off:** none meaningful; this is strictly better than IP-based rules.
+- **Trade-off:** security-group referencing removes the IP-management burden, but it still requires careful security-group and application design.
 
 ![Security Group referencing](images/security-group-chaining.png)
 
@@ -128,7 +128,7 @@ This is a hands-on learning lab with a deliberately bounded scope. The following
 - **Single NAT Gateway:** One NAT Gateway was used to control lab costs. As a result, outbound NAT is not fully Multi-AZ resilient. A production deployment would use one NAT Gateway per Availability Zone and route each private subnet through its local NAT Gateway.
 - **EC2 database-tier simulation:** The private database tier is represented by an EC2 instance rather than Amazon RDS. The purpose is to demonstrate network isolation, security-group referencing and controlled outbound access — not managed database operations.
 - **No Application Load Balancer or Auto Scaling Group:** These components are outside this lab's scope and are covered in a separate project.
-- **No bastion host:** Production administration of the private tier would use AWS Systems Manager Session Manager instead of exposing SSH through a bastion host. Session Manager provides secure instance access without requiring inbound ports, bastion hosts or SSH keys.
+- **No bastion host:** Production administration of the private tier would use AWS Systems Manager Session Manager instead of exposing SSH through a bastion host. Session Manager can provide secure instance access without opening inbound SSH ports, deploying a bastion host or managing SSH keys — provided the required IAM permissions, SSM Agent and network connectivity are in place.
 - **No HTTPS/TLS termination:** HTTPS termination and certificate management were not included in this lab and would be addressed in a production web-tier design.
 
 Stating these boundaries and trade-offs is deliberate: a real engineer should understand not only what a design covers, but also what it does not cover.
