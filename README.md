@@ -1,6 +1,6 @@
 # Secure Multi-AZ VPC on AWS
 
-> A production-style Amazon Web Services (AWS) network built from scratch with **network isolation**, **defense-in-depth**, and **full traffic auditing** — with isolation that is *proven through real system logs*, not just configured.
+> A production-style Amazon Web Services (AWS) network lab built from scratch with **network isolation**, **defense-in-depth**, and **full traffic auditing** — with isolation that is *proven through real system logs*, not just configured.
 
 ![Secure Multi-AZ VPC architecture](images/architecture.png)
 
@@ -8,7 +8,7 @@
 
 ## Overview
 
-This project builds a secure Virtual Private Cloud (VPC) — an isolated private network inside AWS — that separates a public-facing web tier from a protected private database tier across two Availability Zones (physically separate data centres in one region).
+This project builds a secure Virtual Private Cloud (VPC) — an isolated private network inside AWS — that separates a public-facing web tier from a protected private database tier across two Availability Zones (physically separate data centres in one region). The database tier is represented here by an **EC2 instance (not Amazon RDS)** — the focus of this lab is network isolation, not the database engine itself.
 
 The goal was to go beyond the usual "public vs private subnet" tutorial and demonstrate a **security engineer's reasoning**: every design choice is a deliberate decision about what each tier should and should not be allowed to do — and each is backed by evidence.
 
@@ -43,6 +43,8 @@ The full topology — public and private subnets across two Availability Zones, 
 | Security Groups | `web-sg` (stateful, instance-level firewall), `db-sg` (SG-referencing) |
 | Network ACL (NACL) | `private-nacl` (stateless, subnet-level firewall) |
 | VPC Flow Logs | All traffic (ACCEPT + REJECT) delivered to Amazon S3 |
+
+**A note on resilience:** the workload subnets span two Availability Zones, but the outbound NAT Gateway is intentionally **single-AZ** to control lab cost. So this design is **Multi-AZ for subnet placement, but not fully NAT-resilient** — see [Scope and Trade-offs](#scope-and-deliberate-trade-offs).
 
 ---
 
@@ -119,9 +121,23 @@ Outbound-via-NAT -> HTTP 200
 
 ---
 
+## Scope and Deliberate Trade-offs
+
+This is a hands-on learning lab with a deliberately bounded scope. The following limitations and trade-offs are stated explicitly:
+
+- **Single NAT Gateway:** One NAT Gateway was used to control lab costs. As a result, outbound NAT is not fully Multi-AZ resilient. A production deployment would use one NAT Gateway per Availability Zone and route each private subnet through its local NAT Gateway.
+- **EC2 database-tier simulation:** The private database tier is represented by an EC2 instance rather than Amazon RDS. The purpose is to demonstrate network isolation, security-group referencing and controlled outbound access — not managed database operations.
+- **No Application Load Balancer or Auto Scaling Group:** These components are outside this lab's scope and are covered in a separate project.
+- **No bastion host:** Production administration of the private tier would use AWS Systems Manager Session Manager instead of exposing SSH through a bastion host. Session Manager provides secure instance access without requiring inbound ports, bastion hosts or SSH keys.
+- **No HTTPS/TLS termination:** HTTPS termination and certificate management were not included in this lab and would be addressed in a production web-tier design.
+
+Stating these boundaries and trade-offs is deliberate: a real engineer should understand not only what a design covers, but also what it does not cover.
+
+---
+
 ## Cost discipline
 
-- The billable components are the **NAT Gateway**, the **EC2 instances**, and the **Elastic IP**. Core VPC components (VPC, subnets, route tables, IGW, security groups, NACL, Flow Logs) are free.
+- The main billable components are the **NAT Gateway**, the **EC2 instances**, and the **Elastic IP**. Core VPC building blocks — the VPC, subnets, route tables, Internet Gateway, security groups and NACL — carry no separate hourly charge. (**VPC Flow Logs are not free**: log delivery and Amazon S3 storage incur cost, as can data processing and transfer.)
 - A single **Zonal** NAT Gateway was used to control lab cost — documented as a **cost-vs-resilience trade-off**: a production deployment would run **one NAT Gateway per Availability Zone**, so a single-AZ failure never cuts off the other zone's outbound traffic.
 - The full environment was built, tested, evidenced, and then **torn down the same session** — total cost kept minimal.
 
